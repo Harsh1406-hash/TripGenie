@@ -1,0 +1,1 @@
+"""TripGenie FastAPI backend package."""
