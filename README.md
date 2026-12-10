@@ -132,3 +132,4 @@ npm run build
 - **Emerald Accents**: `#10B981` (Safety compliance, step-free access, verified checkmarks)
 - **Amber Accents**: `#F59E0B` (Curfew warnings, operating hours advisories, alarms)
 - **Typography**: Inter (Body) and Outfit (Headings) via Google Fonts
+    Git practice: My first test change! 
