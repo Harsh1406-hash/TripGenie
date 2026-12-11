@@ -3,446 +3,182 @@ from __future__ import annotations
 from datetime import datetime
 import math
 import re
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import List, Sequence, Tuple
 
-from backend.shared.schemas import (
-    ClusteredDay,
-    ClusteredStop,
-    UserConstraints,
-    VenueCandidate,
-    Weekday,
-)
+from backend.shared.schemas import ClusteredDay, ClusteredStop, UserConstraints, VenueCandidate, Weekday
 
-EARTH_RADIUS_KM = 6371.0
 WEEKDAYS: Tuple[Weekday, ...] = ('Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun')
 
 
-def haversine_distance_km(
-    lat1: float,
-    lng1: float,
-    lat2: float,
-    lng2: float,
-) -> float:
-    """Calculate great-circle distance in kilometers between two GPS points."""
-    phi1 = math.radians(lat1)
-    phi2 = math.radians(lat2)
-    d_phi = math.radians(lat2 - lat1)
-    d_lambda = math.radians(lng2 - lng1)
-
-    a = (
-        math.sin(d_phi / 2.0) ** 2
-        + math.cos(phi1) * math.cos(phi2) * math.sin(d_lambda / 2.0) ** 2
-    )
-    a = min(1.0, max(0.0, a))
-    c = 2.0 * math.atan2(math.sqrt(a), math.sqrt(1.0 - a))
-    return EARTH_RADIUS_KM * c
+def haversine_distance_km(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
+    """Great-circle distance in km between two GPS points (Earth radius 6371 km)."""
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp, dl = math.radians(lat2 - lat1), math.radians(lng2 - lng1)
+    a = min(1.0, max(0.0, math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2))
+    return 6371.0 * 2.0 * math.atan2(math.sqrt(a), math.sqrt(1.0 - a))
 
 
 def _centroid(venues: Sequence[VenueCandidate]) -> Tuple[float, float]:
-    if not venues:
-        return (0.0, 0.0)
-    count = float(len(venues))
-    return (
-        sum(v.lat for v in venues) / count,
-        sum(v.lng for v in venues) / count,
-    )
-
-
-def _farthest_point_seed(
-    venues: Sequence[VenueCandidate],
-    k: int,
-) -> List[Tuple[float, float]]:
-    """Deterministically pick k well-separated initial centroids."""
-    sorted_venues = sorted(venues, key=lambda v: (v.lat, v.lng, v.id))
-    seeds: List[Tuple[float, float]] = [(sorted_venues[0].lat, sorted_venues[0].lng)]
-
-    while len(seeds) < k:
-        best_venue: Optional[VenueCandidate] = None
-        best_min_dist = -1.0
-        for venue in sorted_venues:
-            min_dist = min(
-                haversine_distance_km(venue.lat, venue.lng, c_lat, c_lng)
-                for c_lat, c_lng in seeds
-            )
-            if min_dist > best_min_dist:
-                best_min_dist = min_dist
-                best_venue = venue
-        if best_venue is None:
-            break
-        seeds.append((best_venue.lat, best_venue.lng))
-
-    return seeds
-
-
-def _dbscan_outlier_pass(
-    clusters: List[List[VenueCandidate]],
-    epsilon_km: float = 4.0,
-) -> List[List[VenueCandidate]]:
-    """Check cluster compactness and reassign isolated outliers to nearest centroid."""
-    if len(clusters) <= 1:
-        return clusters
-
-    updated: List[List[VenueCandidate]] = [list(group) for group in clusters]
-    centroids = [_centroid(group) for group in updated]
-
-    for idx in range(len(updated)):
-        group = updated[idx]
-        if len(group) <= 1:
-            continue
-        remaining: List[VenueCandidate] = []
-        for venue in group:
-            has_close_neighbor = any(
-                other.id != venue.id
-                and haversine_distance_km(venue.lat, venue.lng, other.lat, other.lng)
-                <= epsilon_km
-                for other in group
-            )
-            if has_close_neighbor:
-                remaining.append(venue)
-                continue
-
-            # Isolated within current cluster: move if another non-empty centroid is closer
-            best_idx = idx
-            best_dist = haversine_distance_km(
-                venue.lat, venue.lng, centroids[idx][0], centroids[idx][1]
-            )
-            for other_idx, other_group in enumerate(updated):
-                if other_idx == idx or not other_group:
-                    continue
-                dist = haversine_distance_km(
-                    venue.lat,
-                    venue.lng,
-                    centroids[other_idx][0],
-                    centroids[other_idx][1],
-                )
-                if dist < best_dist - 1e-6:
-                    best_dist = dist
-                    best_idx = other_idx
-
-            if best_idx != idx:
-                updated[best_idx].append(venue)
-            else:
-                remaining.append(venue)
-        updated[idx] = remaining
-
-    return updated
-
-
-def _balance_clusters(
-    clusters: List[List[VenueCandidate]],
-) -> List[List[VenueCandidate]]:
-    """Ensure every day has balanced stops without breaking district proximity."""
-    balanced: List[List[VenueCandidate]] = [list(group) for group in clusters]
-    k = len(balanced)
-    total_venues = sum(len(group) for group in balanced)
-    if k == 0 or total_venues < k:
-        return balanced
-
-    min_target = 1 if total_venues < 2 * k else min(3, total_venues // k)
-
-    while True:
-        sparse_indices = [i for i, group in enumerate(balanced) if len(group) < min_target]
-        if not sparse_indices:
-            break
-
-        target_idx = min(sparse_indices, key=lambda i: len(balanced[i]))
-        donor_candidates = [i for i, group in enumerate(balanced) if len(group) > min_target]
-        if not donor_candidates:
-            donor_candidates = [i for i, group in enumerate(balanced) if len(group) > 1]
-        if not donor_candidates:
-            break
-
-        donor_idx = max(donor_candidates, key=lambda i: len(balanced[i]))
-        donor_group = balanced[donor_idx]
-        donor_centroid = _centroid(donor_group)
-
-        if balanced[target_idx]:
-            target_centroid = _centroid(balanced[target_idx])
-            move_pos = min(
-                range(len(donor_group)),
-                key=lambda pos: (
-                    haversine_distance_km(
-                        donor_group[pos].lat,
-                        donor_group[pos].lng,
-                        target_centroid[0],
-                        target_centroid[1],
-                    )
-                    - 0.25
-                    * haversine_distance_km(
-                        donor_group[pos].lat,
-                        donor_group[pos].lng,
-                        donor_centroid[0],
-                        donor_centroid[1],
-                    )
-                ),
-            )
-        else:
-            move_pos = max(
-                range(len(donor_group)),
-                key=lambda pos: haversine_distance_km(
-                    donor_group[pos].lat,
-                    donor_group[pos].lng,
-                    donor_centroid[0],
-                    donor_centroid[1],
-                ),
-            )
-
-        balanced[target_idx].append(donor_group.pop(move_pos))
-
-    return balanced
-
-
-def cluster_venues_by_day(
-    venues: List[VenueCandidate],
-    duration_days: int,
-) -> List[List[VenueCandidate]]:
-    """Cluster sightseeing venues into compact day-wise geographic groups."""
-    k = max(1, duration_days)
-    sightseeing = [v for v in venues if v.category not in ('hotel', 'food')]
-    if not sightseeing:
-        return [[] for _ in range(k)]
-
-    if len(sightseeing) <= k:
-        buckets: List[List[VenueCandidate]] = [[] for _ in range(k)]
-        for idx, venue in enumerate(
-            sorted(sightseeing, key=lambda v: (v.lat, v.lng, v.id))
-        ):
-            buckets[idx].append(venue)
-        return buckets
-
-    centroids = _farthest_point_seed(sightseeing, k)
-    assignments = [-1] * len(sightseeing)
-
-    for _ in range(30):
-        changed = False
-        new_clusters: List[List[VenueCandidate]] = [[] for _ in range(k)]
-
-        for idx, venue in enumerate(sightseeing):
-            nearest_cluster = min(
-                range(k),
-                key=lambda c_idx: haversine_distance_km(
-                    venue.lat,
-                    venue.lng,
-                    centroids[c_idx][0],
-                    centroids[c_idx][1],
-                ),
-            )
-            if assignments[idx] != nearest_cluster:
-                changed = True
-                assignments[idx] = nearest_cluster
-            new_clusters[nearest_cluster].append(venue)
-
-        for c_idx in range(k):
-            if new_clusters[c_idx]:
-                centroids[c_idx] = _centroid(new_clusters[c_idx])
-
-        if not changed:
-            break
-
-    clustered: List[List[VenueCandidate]] = [[] for _ in range(k)]
-    for idx, venue in enumerate(sightseeing):
-        clustered[assignments[idx]].append(venue)
-
-    clustered = _dbscan_outlier_pass(clustered, epsilon_km=4.0)
-    clustered = _balance_clusters(clustered)
-    return clustered
+    n = len(venues)
+    return (sum(v.lat for v in venues) / n, sum(v.lng for v in venues) / n) if n else (0.0, 0.0)
 
 
 def _route_distance_km(route: Sequence[VenueCandidate]) -> float:
-    total = 0.0
-    for idx in range(1, len(route)):
-        total += haversine_distance_km(
-            route[idx - 1].lat,
-            route[idx - 1].lng,
-            route[idx].lat,
-            route[idx].lng,
-        )
-    return total
+    return sum(haversine_distance_km(route[i - 1].lat, route[i - 1].lng, route[i].lat, route[i].lng) for i in range(1, len(route)))
+
+
+def _dbscan_and_balance(clusters: List[List[VenueCandidate]], epsilon_km: float = 4.0) -> List[List[VenueCandidate]]:
+    """Reassign isolated >4 km outliers and balance sparse days so no day is empty."""
+    k = len(clusters)
+    if k <= 1:
+        return clusters
+
+    # 1. DBSCAN-style outlier check: move isolated points to a closer non-empty centroid
+    cents = [_centroid(g) for g in clusters]
+    for i, group in enumerate(list(clusters)):
+        if len(group) <= 1:
+            continue
+        kept: List[VenueCandidate] = []
+        for v in group:
+            has_neighbor = any(o.id != v.id and haversine_distance_km(v.lat, v.lng, o.lat, o.lng) <= epsilon_km for o in group)
+            if has_neighbor:
+                kept.append(v)
+            else:
+                best = min(
+                    (j for j, g in enumerate(clusters) if g),
+                    key=lambda j: haversine_distance_km(v.lat, v.lng, cents[j][0], cents[j][1]),
+                )
+                if best != i:
+                    clusters[best].append(v)
+                else:
+                    kept.append(v)
+        clusters[i] = kept
+
+    # 2. Balance sparse/empty clusters from oversized donors without breaking proximity
+    total = sum(len(g) for g in clusters)
+    min_target = 1 if total < 2 * k else min(3, total // k)
+    while total >= k:
+        sparse = [i for i, g in enumerate(clusters) if len(g) < min_target]
+        donors = [i for i, g in enumerate(clusters) if len(g) > min_target] or [i for i, g in enumerate(clusters) if len(g) > 1]
+        if not sparse or not donors:
+            break
+        ti = min(sparse, key=lambda i: len(clusters[i]))
+        di = max(donors, key=lambda i: len(clusters[i]))
+        dc, dg = _centroid(clusters[di]), clusters[di]
+        if clusters[ti]:
+            tc = _centroid(clusters[ti])
+            pos = min(range(len(dg)), key=lambda p: haversine_distance_km(dg[p].lat, dg[p].lng, tc[0], tc[1]) - 0.25 * haversine_distance_km(dg[p].lat, dg[p].lng, dc[0], dc[1]))
+        else:
+            pos = max(range(len(dg)), key=lambda p: haversine_distance_km(dg[p].lat, dg[p].lng, dc[0], dc[1]))
+        clusters[ti].append(dg.pop(pos))
+    return clusters
+
+
+def cluster_venues_by_day(venues: List[VenueCandidate], duration_days: int) -> List[List[VenueCandidate]]:
+    """Cluster sightseeing venues into compact day-wise zones via K-Means + DBSCAN."""
+    k = max(1, duration_days)
+    sites = sorted((v for v in venues if v.category not in ('hotel', 'food')), key=lambda v: (v.lat, v.lng, v.id))
+    if not sites:
+        return [[] for _ in range(k)]
+    if len(sites) <= k:
+        return [[sites[i]] if i < len(sites) else [] for i in range(k)]
+
+    # Deterministic farthest-point seeding for K-Means
+    centroids: List[Tuple[float, float]] = [(sites[0].lat, sites[0].lng)]
+    while len(centroids) < k:
+        nxt = max(sites, key=lambda v: min(haversine_distance_km(v.lat, v.lng, c[0], c[1]) for c in centroids))
+        centroids.append((nxt.lat, nxt.lng))
+
+    clusters: List[List[VenueCandidate]] = [[] for _ in range(k)]
+    prev_assign: List[int] = []
+    for _ in range(30):
+        clusters = [[] for _ in range(k)]
+        assign = [min(range(k), key=lambda j: haversine_distance_km(v.lat, v.lng, centroids[j][0], centroids[j][1])) for v in sites]
+        for v, j in zip(sites, assign):
+            clusters[j].append(v)
+        centroids = [_centroid(g) if g else centroids[j] for j, g in enumerate(clusters)]
+        if assign == prev_assign:
+            break
+        prev_assign = assign
+
+    return _dbscan_and_balance(clusters)
 
 
 def order_route_nn_2opt(day_venues: List[VenueCandidate]) -> List[VenueCandidate]:
-    """Order a day's stops via Nearest Neighbor followed by 2-Opt local search."""
+    """Order one day's route using Nearest Neighbor + 2-Opt edge swaps."""
     if len(day_venues) <= 2:
         return list(day_venues)
 
-    # Start from northernmost venue deterministically
-    unvisited = sorted(day_venues, key=lambda v: (-v.lat, v.lng, v.id))
-    route: List[VenueCandidate] = [unvisited.pop(0)]
+    left = sorted(day_venues, key=lambda v: (-v.lat, v.lng, v.id))
+    route = [left.pop(0)]
+    while left:
+        cur = route[-1]
+        route.append(left.pop(min(range(len(left)), key=lambda i: (haversine_distance_km(cur.lat, cur.lng, left[i].lat, left[i].lng), left[i].id))))
 
-    while unvisited:
-        current = route[-1]
-        next_idx = min(
-            range(len(unvisited)),
-            key=lambda idx: (
-                haversine_distance_km(
-                    current.lat, current.lng, unvisited[idx].lat, unvisited[idx].lng
-                ),
-                unvisited[idx].id,
-            ),
-        )
-        route.append(unvisited.pop(next_idx))
-
-    # 2-Opt open-path improvement to eliminate route crossings
-    improved = True
-    best_distance = _route_distance_km(route)
-    n = len(route)
-
+    best_dist, improved = _route_distance_km(route), True
     while improved:
         improved = False
-        for i in range(n - 1):
-            for j in range(i + 1, n):
-                candidate = route[:i] + list(reversed(route[i : j + 1])) + route[j + 1 :]
-                candidate_dist = _route_distance_km(candidate)
-                if candidate_dist < best_distance - 1e-9:
-                    route = candidate
-                    best_distance = candidate_dist
-                    improved = True
+        for i in range(len(route) - 1):
+            for j in range(i + 1, len(route)):
+                cand = route[:i] + list(reversed(route[i : j + 1])) + route[j + 1 :]
+                dist = _route_distance_km(cand)
+                if dist < best_dist - 1e-9:
+                    route, best_dist, improved = cand, dist, True
                     break
             if improved:
                 break
-
     return route
 
 
 def _parse_start_weekday(start_date: str) -> Weekday:
-    """Derive starting weekday from date strings, defaulting to 'Thu'."""
     text = start_date.strip()
-    if not text:
-        return 'Thu'
-
-    for fmt in ('%Y-%m-%d', '%d-%m-%Y', '%d/%m/%Y', '%b %d, %Y', '%B %d, %Y'):
-        try:
-            dt = datetime.strptime(text, fmt)
-            return WEEKDAYS[dt.weekday()]
-        except ValueError:
-            continue
-
-    # Handle range strings like "Nov 12 – Nov 16, 2026" or "Nov 12 - 16, 2026"
-    year_match = re.search(r'(\d{4})', text)
-    first_part = re.split(r'\s*[–-]\s*', text)[0].strip()
-    if year_match:
-        candidate = f'{first_part}, {year_match.group(1)}'
-        for fmt in ('%b %d, %Y', '%B %d, %Y'):
+    year = re.search(r'(\d{4})', text)
+    first = re.split(r'\s*[–-]\s*', text)[0].strip()
+    candidates = [text] + ([f'{first}, {year.group(1)}'] if year else [])
+    for c in candidates:
+        for fmt in ('%Y-%m-%d', '%d-%m-%Y', '%d/%m/%Y', '%b %d, %Y', '%B %d, %Y'):
             try:
-                dt = datetime.strptime(candidate, fmt)
-                return WEEKDAYS[dt.weekday()]
+                return WEEKDAYS[datetime.strptime(c, fmt).weekday()]
             except ValueError:
-                continue
-
+                pass
     return 'Thu'
 
 
-def _cap_and_preserve_must_visits(
-    clusters: List[List[VenueCandidate]],
-    must_visit_ids: set[str],
-    max_stops_per_day: int,
-) -> List[List[VenueCandidate]]:
-    """Keep clusters within max_stops_per_day while preserving must-visit stops."""
-    cap = max(1, max_stops_per_day)
+def build_clustered_days(venues: List[VenueCandidate], constraints: UserConstraints) -> List[ClusteredDay]:
+    """Cluster venues per day, cap stops (keeping must-visits), optimize routes, and estimate transit."""
+    must_ids, cap = set(constraints.mustVisitIds), max(1, constraints.maxStopsPerDay)
+    clusters = cluster_venues_by_day(venues, max(1, constraints.durationDays))
+
+    # Cap each day at maxStopsPerDay while preserving any overflow must-visit places
     capped: List[List[VenueCandidate]] = []
-    overflow_must_visits: List[VenueCandidate] = []
+    overflow: List[VenueCandidate] = []
+    for g in clusters:
+        c_lat, c_lng = _centroid(g)
+        ranked = sorted(g, key=lambda v: (0 if v.id in must_ids else 1, haversine_distance_km(v.lat, v.lng, c_lat, c_lng), v.id))
+        capped.append(ranked[:cap])
+        overflow.extend(v for v in ranked[cap:] if v.id in must_ids)
 
-    for group in clusters:
-        centroid_lat, centroid_lng = _centroid(group)
-        ordered_priority = sorted(
-            group,
-            key=lambda v: (
-                0 if v.id in must_visit_ids else 1,
-                haversine_distance_km(v.lat, v.lng, centroid_lat, centroid_lng),
-                v.id,
-            ),
-        )
-        kept = ordered_priority[:cap]
-        dropped = ordered_priority[cap:]
-        overflow_must_visits.extend(v for v in dropped if v.id in must_visit_ids)
-        capped.append(kept)
-
-    # Place any overflow must-visit stops into the nearest day with space or a replaceable stop
-    for must_venue in overflow_must_visits:
-        placed = False
-        candidate_days = sorted(
-            range(len(capped)),
-            key=lambda idx: haversine_distance_km(
-                must_venue.lat,
-                must_venue.lng,
-                _centroid(capped[idx])[0],
-                _centroid(capped[idx])[1],
-            ),
-        )
-        for day_idx in candidate_days:
-            if len(capped[day_idx]) < cap:
-                capped[day_idx].append(must_venue)
-                placed = True
-                break
-        if not placed:
-            for day_idx in candidate_days:
-                non_must_idx = next(
-                    (
-                        i
-                        for i in range(len(capped[day_idx]) - 1, -1, -1)
-                        if capped[day_idx][i].id not in must_visit_ids
-                    ),
-                    None,
-                )
-                if non_must_idx is not None:
-                    capped[day_idx][non_must_idx] = must_venue
+    for mv in overflow:
+        days_by_dist = sorted(range(len(capped)), key=lambda i: haversine_distance_km(mv.lat, mv.lng, *_centroid(capped[i])))
+        placed = next((d for d in days_by_dist if len(capped[d]) < cap), None)
+        if placed is not None:
+            capped[placed].append(mv)
+        else:
+            for d in days_by_dist:
+                swap = next((i for i in range(len(capped[d]) - 1, -1, -1) if capped[d][i].id not in must_ids), None)
+                if swap is not None:
+                    capped[d][swap] = mv
                     break
 
-    return capped
-
-
-def build_clustered_days(
-    venues: List[VenueCandidate],
-    constraints: UserConstraints,
-) -> List[ClusteredDay]:
-    """Cluster venues per day, optimize routes, and compute transit estimates."""
-    duration_days = max(1, constraints.durationDays)
-    must_visit_ids = set(constraints.mustVisitIds)
-    raw_clusters = cluster_venues_by_day(venues, duration_days)
-    capped_clusters = _cap_and_preserve_must_visits(
-        raw_clusters,
-        must_visit_ids=must_visit_ids,
-        max_stops_per_day=constraints.maxStopsPerDay,
-    )
-
-    start_weekday = _parse_start_weekday(constraints.startDate)
-    start_day_idx = WEEKDAYS.index(start_weekday)
-
-    clustered_days: List[ClusteredDay] = []
-    for day_offset, day_venues in enumerate(capped_clusters):
-        ordered_venues = order_route_nn_2opt(day_venues)
-        c_lat, c_lng = _centroid(ordered_venues)
+    start_idx = WEEKDAYS.index(_parse_start_weekday(constraints.startDate))
+    result: List[ClusteredDay] = []
+    for day_offset, day_venues in enumerate(capped):
+        ordered = order_route_nn_2opt(day_venues)
+        c_lat, c_lng = _centroid(ordered)
         stops: List[ClusteredStop] = []
-
-        for idx, venue in enumerate(ordered_venues):
-            if idx == 0:
-                dist_km = 0.0
-                transit_mins = 0
-            else:
-                prev = ordered_venues[idx - 1]
-                raw_dist = haversine_distance_km(prev.lat, prev.lng, venue.lat, venue.lng)
-                dist_km = round(raw_dist, 3)
-                transit_mins = round((raw_dist / 22.0) * 60.0) + 5
-
-            stops.append(
-                ClusteredStop(
-                    **venue.model_dump(),
-                    order=idx + 1,
-                    distanceFromPrevKm=dist_km,
-                    transitMinsFromPrev=transit_mins,
-                    isMustVisit=(venue.id in must_visit_ids),
-                )
-            )
-
-        weekday = WEEKDAYS[(start_day_idx + day_offset) % 7]
-        clustered_days.append(
-            ClusteredDay(
-                dayNumber=day_offset + 1,
-                weekday=weekday,
-                centroidLat=round(c_lat, 6),
-                centroidLng=round(c_lng, 6),
-                stops=stops,
-            )
-        )
-
-    return clustered_days
+        for idx, v in enumerate(ordered):
+            dist = 0.0 if idx == 0 else haversine_distance_km(ordered[idx - 1].lat, ordered[idx - 1].lng, v.lat, v.lng)
+            transit = 0 if idx == 0 else round((dist / 22.0) * 60.0) + 5
+            stops.append(ClusteredStop(**v.model_dump(), order=idx + 1, distanceFromPrevKm=round(dist, 3), transitMinsFromPrev=transit, isMustVisit=v.id in must_ids))
+        result.append(ClusteredDay(dayNumber=day_offset + 1, weekday=WEEKDAYS[(start_idx + day_offset) % 7], centroidLat=round(c_lat, 6), centroidLng=round(c_lng, 6), stops=stops))
+    return result
