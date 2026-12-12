@@ -1,6 +1,6 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useTrip } from '../../context/TripContext';
-import { GroupMode, TripModality } from '../../types/trip';
+import { DietaryPreference, PaceLevel, Traveler } from '../../types/trip';
 import {
   MapPin,
   Calendar,
@@ -10,7 +10,6 @@ import {
   Plus,
   Users,
   ShieldAlert,
-  Clock,
   Sparkles,
   ArrowRight,
   ArrowLeft,
@@ -20,6 +19,8 @@ import {
   Laptop,
   CheckCircle2,
   ExternalLink,
+  Gauge,
+  Utensils,
 } from 'lucide-react';
 
 export const IntakeScreen: React.FC = () => {
@@ -27,23 +28,90 @@ export const IntakeScreen: React.FC = () => {
     tripParams,
     updateTripParams,
     travelers,
-    setGroupMode,
+    addTraveler,
+    removeTraveler,
     setModality,
-    toggleTravelerTag,
     addMustVisitPlace,
     removeMustVisitPlace,
     ocrChips,
     simulateAddOcrChip,
     removeOcrChip,
-    setCurrentScreen,
+    isGeneratingPlan,
+    generateLivePlan,
     showToast,
   } = useTrip();
 
   const [activeStep, setActiveStep] = useState<1 | 2 | 3>(1);
-  const [isGenerating, setIsGenerating] = useState(false);
   const [newPlaceInput, setNewPlaceInput] = useState('');
+  const [tName, setTName] = useState('');
+  const [tAge, setTAge] = useState('');
+  const [tGender, setTGender] = useState<Traveler['gender']>('Male');
+  const [tRole, setTRole] = useState('');
+  const [tBloodGroup, setTBloodGroup] = useState('');
+  const [tEmergency, setTEmergency] = useState('');
+  const [tMedicalNote, setTMedicalNote] = useState('');
+  const initialStateFromDest = tripParams.destination.includes(',')
+    ? tripParams.destination.split(',').slice(1).join(',').trim()
+    : '';
+  const [statesList, setStatesList] = useState<string[]>([]);
+  const [selectedState, setSelectedState] = useState<string>(initialStateFromDest);
+  const [citiesInState, setCitiesInState] = useState<
+    { id: number; name: string; state: string; country: string; display_name: string }[]
+  >([]);
 
-  const groupModes: GroupMode[] = ['Solo', 'Couple', 'Family', 'Friends'];
+  useEffect(() => {
+    const controller = new AbortController();
+    (async () => {
+      try {
+        const res = await fetch('http://127.0.0.1:8000/api/states', {
+          signal: controller.signal,
+        });
+        if (res.ok) {
+          const data = await res.json();
+          setStatesList(Array.isArray(data.states) ? data.states : []);
+        }
+      } catch {
+        // Ignore network errors on unmount
+      }
+    })();
+    return () => controller.abort();
+  }, []);
+
+  useEffect(() => {
+    if (!selectedState) {
+      setCitiesInState([]);
+      return;
+    }
+    const controller = new AbortController();
+    (async () => {
+      try {
+        const res = await fetch(
+          `http://127.0.0.1:8000/api/cities?state=${encodeURIComponent(selectedState)}&limit=50`,
+          { signal: controller.signal }
+        );
+        if (res.ok) {
+          const data = await res.json();
+          setCitiesInState(Array.isArray(data.cities) ? data.cities : []);
+        }
+      } catch {
+        // Ignore abort / network errors
+      }
+    })();
+    return () => controller.abort();
+  }, [selectedState]);
+
+  const paceOptions: { id: PaceLevel; label: string; hint: string }[] = [
+    { id: 'relaxed', label: 'Relaxed', hint: '3 stops/day' },
+    { id: 'balanced', label: 'Balanced', hint: '4 stops/day' },
+    { id: 'packed', label: 'Packed', hint: '6 stops/day' },
+  ];
+  const dietaryOptions: { id: DietaryPreference; label: string }[] = [
+    { id: 'any', label: 'Any' },
+    { id: 'veg', label: 'Veg' },
+    { id: 'vegan', label: 'Vegan' },
+    { id: 'halal', label: 'Halal' },
+    { id: 'jain', label: 'Jain' },
+  ];
 
   const handleAddCustomPlace = (e: React.FormEvent) => {
     e.preventDefault();
@@ -52,15 +120,40 @@ export const IntakeScreen: React.FC = () => {
     setNewPlaceInput('');
   };
 
-  const handleGenerate = () => {
-    setIsGenerating(true);
-    showToast('AI is putting together your perfect schedule...', 'info');
+  const handleAddTraveler = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!tName.trim()) {
+      showToast('Please enter the traveler name.', 'warning');
+      return;
+    }
+    addTraveler({
+      name: tName.trim(),
+      age: Math.max(1, Number(tAge) || 25),
+      gender: tGender,
+      role: tRole.trim() || 'Traveler',
+      tags: [],
+      emergencyContact: tEmergency.trim() || 'Not provided',
+      bloodGroup: tBloodGroup.trim().toUpperCase() || '—',
+      medicalNote: tMedicalNote.trim() || undefined,
+    });
+    setTName('');
+    setTAge('');
+    setTRole('');
+    setTBloodGroup('');
+    setTEmergency('');
+    setTMedicalNote('');
+  };
 
-    setTimeout(() => {
-      setIsGenerating(false);
-      setCurrentScreen('studio');
-      showToast('Your trip schedule is ready! Check it out below.', 'success');
-    }, 900);
+  const handleGenerate = async () => {
+    const pending = newPlaceInput.trim();
+    if (pending && !tripParams.mustVisitPlaces.includes(pending)) {
+      const updatedPlaces = [...tripParams.mustVisitPlaces, pending];
+      addMustVisitPlace(pending);
+      setNewPlaceInput('');
+      await generateLivePlan({ mustVisitPlaces: updatedPlaces });
+      return;
+    }
+    await generateLivePlan();
   };
 
   return (
@@ -75,7 +168,7 @@ export const IntakeScreen: React.FC = () => {
             Plan Your Trip
           </h1>
           <p className="text-xs sm:text-sm text-slate-400 mt-1">
-            Fill in a few details and we will build your customized daily itinerary.
+            Enter your destination and constraints — our FastAPI backend builds your optimized itinerary.
           </p>
         </div>
 
@@ -129,65 +222,175 @@ export const IntakeScreen: React.FC = () => {
                   Where are you heading?
                 </h2>
                 <p className="text-xs text-slate-400">
-                  Pick your destination and drop any existing ticket/hotel confirmations
+                  Pick any city, travel start date, duration, and target budget
                 </p>
               </div>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-              {/* Destination */}
+            <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+              {/* State Dropdown */}
               <div className="space-y-1.5">
                 <label className="text-xs font-semibold text-slate-300 flex items-center gap-1.5">
                   <MapPin className="w-3.5 h-3.5 text-rose-400" />
-                  City / Destination
+                  State / UT
                 </label>
-                <input
-                  type="text"
-                  value={tripParams.destination}
-                  onChange={(e) => updateTripParams({ destination: e.target.value })}
-                  placeholder="e.g. Jaipur, Rajasthan"
-                  className="w-full ios-input px-3.5 py-2.5 text-xs text-slate-100 font-medium"
-                />
+                <select
+                  value={selectedState}
+                  onChange={(e) => {
+                    const nextState = e.target.value;
+                    setSelectedState(nextState);
+                    updateTripParams({ destination: '' });
+                  }}
+                  className="w-full ios-input px-3.5 py-2.5 text-xs text-slate-100 font-medium bg-slate-950"
+                >
+                  <option value="">Select State...</option>
+                  {statesList.map((st) => (
+                    <option key={st} value={st}>
+                      {st}
+                    </option>
+                  ))}
+                </select>
               </div>
 
-              {/* Date Range */}
+              {/* City Dropdown (filtered by State) */}
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold text-slate-300 flex items-center gap-1.5">
+                  <MapPin className="w-3.5 h-3.5 text-peach-400" />
+                  City / Destination
+                </label>
+                <select
+                  value={tripParams.destination}
+                  disabled={!selectedState}
+                  onChange={(e) => updateTripParams({ destination: e.target.value })}
+                  className="w-full ios-input px-3.5 py-2.5 text-xs text-slate-100 font-medium bg-slate-950 disabled:opacity-50"
+                >
+                  <option value="">
+                    {selectedState ? 'Select City...' : 'Select State first...'}
+                  </option>
+                  {citiesInState.map((city) => (
+                    <option key={city.id} value={city.display_name}>
+                      {city.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Start Date */}
               <div className="space-y-1.5">
                 <label className="text-xs font-semibold text-slate-300 flex items-center gap-1.5">
                   <Calendar className="w-3.5 h-3.5 text-peach-400" />
-                  Travel Dates
+                  Start Date
                 </label>
                 <input
-                  type="text"
-                  value={`${tripParams.dates} • ${tripParams.durationDays} Days`}
+                  type="date"
+                  value={tripParams.dates}
                   onChange={(e) => updateTripParams({ dates: e.target.value })}
                   className="w-full ios-input px-3.5 py-2.5 text-xs text-slate-100 font-medium"
                 />
               </div>
 
-              {/* Budget */}
+              {/* Duration Days */}
               <div className="space-y-1.5">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-semibold text-slate-300 flex items-center gap-1.5">
-                    <Wallet className="w-3.5 h-3.5 text-emerald-400" />
-                    Target Budget
-                  </span>
-                  <span className="font-bold text-emerald-400 font-mono text-sm">
-                    ₹{tripParams.budget.toLocaleString('en-IN')}
-                  </span>
-                </div>
+                <label className="text-xs font-semibold text-slate-300 flex items-center gap-1.5">
+                  <Calendar className="w-3.5 h-3.5 text-amber-400" />
+                  Days (1–14)
+                </label>
                 <input
-                  type="range"
-                  min="15000"
-                  max="80000"
-                  step="2500"
-                  value={tripParams.budget}
-                  onChange={(e) => updateTripParams({ budget: Number(e.target.value) })}
-                  className="w-full accent-emerald-500 cursor-pointer h-2 bg-slate-950 rounded-lg"
+                  type="number"
+                  min={1}
+                  max={14}
+                  value={tripParams.durationDays}
+                  onChange={(e) =>
+                    updateTripParams({
+                      durationDays: Math.min(14, Math.max(1, Number(e.target.value) || 1)),
+                    })
+                  }
+                  className="w-full ios-input px-3.5 py-2.5 text-xs text-slate-100 font-medium"
                 />
-                <div className="flex justify-between text-[10px] text-slate-500">
-                  <span>₹15,000</span>
-                  <span>Covers stays, cabs & tickets</span>
-                  <span>₹80,000</span>
+              </div>
+            </div>
+
+            {/* Budget Slider */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-semibold text-slate-300 flex items-center gap-1.5">
+                  <Wallet className="w-3.5 h-3.5 text-emerald-400" />
+                  Target Budget Cap
+                </span>
+                <span className="font-bold text-emerald-400 font-mono text-sm">
+                  ₹{tripParams.budget.toLocaleString('en-IN')}
+                </span>
+              </div>
+              <input
+                type="range"
+                min="5000"
+                max="80000"
+                step="1000"
+                value={tripParams.budget}
+                onChange={(e) => updateTripParams({ budget: Number(e.target.value) })}
+                className="w-full accent-emerald-500 cursor-pointer h-2 bg-slate-950 rounded-lg"
+              />
+              <div className="flex justify-between text-[10px] text-slate-500">
+                <span>₹5,000</span>
+                <span>Covers lodging, meals, transit & entry fees</span>
+                <span>₹80,000</span>
+              </div>
+            </div>
+
+            {/* Pace & Dietary Pill Selectors */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-5 pt-2 border-t border-slate-800/80">
+              {/* Pace Selector */}
+              <div className="space-y-2">
+                <label className="text-xs font-semibold text-slate-300 flex items-center gap-1.5">
+                  <Gauge className="w-3.5 h-3.5 text-rose-400" />
+                  Travel Pace
+                </label>
+                <div className="grid grid-cols-3 gap-2">
+                  {paceOptions.map((opt) => {
+                    const active = tripParams.pace === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => updateTripParams({ pace: opt.id })}
+                        className={`p-2.5 rounded-xl border text-left transition-all ${
+                          active
+                            ? 'bg-rose-500/20 border-rose-500/60 text-white'
+                            : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        <span className="block text-xs font-bold">{opt.label}</span>
+                        <span className="block text-[10px] opacity-75">{opt.hint}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Dietary Selector */}
+              <div className="space-y-2">
+                <label className="text-xs font-semibold text-slate-300 flex items-center gap-1.5">
+                  <Utensils className="w-3.5 h-3.5 text-emerald-400" />
+                  Dietary Preference
+                </label>
+                <div className="flex flex-wrap gap-2">
+                  {dietaryOptions.map((opt) => {
+                    const active = tripParams.dietaryPreference === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => updateTripParams({ dietaryPreference: opt.id })}
+                        className={`px-3.5 py-2 rounded-full text-xs font-semibold border transition-all ${
+                          active
+                            ? 'ios-pill-active text-white border-emerald-500/50'
+                            : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
             </div>
@@ -200,7 +403,7 @@ export const IntakeScreen: React.FC = () => {
                     Have any flight or hotel bookings? (Optional)
                   </span>
                   <p className="text-[11px] text-slate-400">
-                    We'll extract your arrival and check-in times automatically.
+                    Attach booking passes for your travel dossier.
                   </p>
                 </div>
                 <button
@@ -221,32 +424,33 @@ export const IntakeScreen: React.FC = () => {
                   </p>
                 </div>
 
-                {/* Uploaded Chips */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 mt-3 pt-3 border-t border-slate-800">
-                  {ocrChips.map((chip) => (
-                    <div
-                      key={chip.id}
-                      className="p-2.5 rounded-xl bg-slate-900 border border-slate-800 flex items-center justify-between gap-2"
-                    >
-                      <div className="flex items-center gap-2">
-                        <span className="text-lg">{chip.icon}</span>
-                        <div>
-                          <div className="flex items-center gap-1">
-                            <h4 className="text-xs font-semibold text-slate-100">{chip.title}</h4>
-                            <CheckCircle2 className="w-3 h-3 text-emerald-400" />
-                          </div>
-                          <p className="text-[10px] text-slate-400">{chip.subtitle}</p>
-                        </div>
-                      </div>
-                      <button
-                        onClick={() => removeOcrChip(chip.id)}
-                        className="text-slate-500 hover:text-red-400 p-1"
+                {ocrChips.length > 0 && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 mt-3 pt-3 border-t border-slate-800">
+                    {ocrChips.map((chip) => (
+                      <div
+                        key={chip.id}
+                        className="p-2.5 rounded-xl bg-slate-900 border border-slate-800 flex items-center justify-between gap-2"
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  ))}
-                </div>
+                        <div className="flex items-center gap-2">
+                          <span className="text-lg">{chip.icon}</span>
+                          <div>
+                            <div className="flex items-center gap-1">
+                              <h4 className="text-xs font-semibold text-slate-100">{chip.title}</h4>
+                              <CheckCircle2 className="w-3 h-3 text-emerald-400" />
+                            </div>
+                            <p className="text-[10px] text-slate-400">{chip.subtitle}</p>
+                          </div>
+                        </div>
+                        <button
+                          onClick={() => removeOcrChip(chip.id)}
+                          className="text-slate-500 hover:text-red-400 p-1"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
 
@@ -300,33 +504,117 @@ export const IntakeScreen: React.FC = () => {
                   Who is traveling with you?
                 </h2>
                 <p className="text-xs text-slate-400">
-                  We adjust walking pace, stairs, and curfews based on your group
+                  Group size, accessibility, and evening curfew constraints feed into the planner
                 </p>
               </div>
             </div>
 
-            {/* Group Mode Toggle */}
-            <div className="space-y-2">
-              <label className="text-xs font-semibold text-slate-300">Trip Type:</label>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                {groupModes.map((mode) => {
-                  const isSelected = tripParams.groupType === mode;
-                  return (
-                    <button
-                      key={mode}
-                      onClick={() => setGroupMode(mode)}
-                      className={`p-3 rounded-xl text-xs font-semibold border flex items-center justify-between transition-all ${
-                        isSelected
-                          ? 'bg-rose-500/20 border-rose-500/60 text-rose-200'
-                          : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200 hover:bg-slate-900'
-                      }`}
-                    >
-                      <span>{mode}</span>
-                      {isSelected && <Check className="w-4 h-4 text-rose-400" />}
-                    </button>
-                  );
-                })}
+            {/* Manual Traveler Entry Form */}
+            <form onSubmit={handleAddTraveler} className="p-4 rounded-2xl bg-slate-950/80 border border-slate-800 space-y-3">
+              <span className="text-xs font-semibold text-slate-200 block">
+                Add Traveler Details
+              </span>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <input
+                  type="text"
+                  value={tName}
+                  onChange={(e) => setTName(e.target.value)}
+                  placeholder="Full Name *"
+                  className="ios-input px-3 py-2 text-xs text-slate-100"
+                />
+                <input
+                  type="number"
+                  min={1}
+                  max={120}
+                  value={tAge}
+                  onChange={(e) => setTAge(e.target.value)}
+                  placeholder="Age (e.g. 28)"
+                  className="ios-input px-3 py-2 text-xs text-slate-100"
+                />
+                <select
+                  value={tGender}
+                  onChange={(e) => setTGender(e.target.value as Traveler['gender'])}
+                  className="ios-input px-3 py-2 text-xs text-slate-100 bg-slate-950"
+                >
+                  <option value="Male">Male</option>
+                  <option value="Female">Female</option>
+                  <option value="Other">Other</option>
+                </select>
+                <input
+                  type="text"
+                  value={tRole}
+                  onChange={(e) => setTRole(e.target.value)}
+                  placeholder="Role (e.g. Co-Traveler)"
+                  className="ios-input px-3 py-2 text-xs text-slate-100"
+                />
+                <input
+                  type="text"
+                  value={tBloodGroup}
+                  onChange={(e) => setTBloodGroup(e.target.value)}
+                  placeholder="Blood Group (e.g. O+)"
+                  className="ios-input px-3 py-2 text-xs text-slate-100"
+                />
+                <input
+                  type="text"
+                  value={tEmergency}
+                  onChange={(e) => setTEmergency(e.target.value)}
+                  placeholder="Emergency Contact"
+                  className="ios-input px-3 py-2 text-xs text-slate-100"
+                />
               </div>
+              <div className="flex flex-col sm:flex-row gap-3">
+                <input
+                  type="text"
+                  value={tMedicalNote}
+                  onChange={(e) => setTMedicalNote(e.target.value)}
+                  placeholder="Medical / Accessibility Note (optional)"
+                  className="flex-1 ios-input px-3 py-2 text-xs text-slate-100"
+                />
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-xl ios-btn-primary text-white font-bold text-xs flex items-center justify-center gap-1.5 flex-shrink-0"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Add Traveler</span>
+                </button>
+              </div>
+            </form>
+
+            {/* Accessibility & Curfew Toggles */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <button
+                type="button"
+                onClick={() => updateTripParams({ stepFreeFilter: !tripParams.stepFreeFilter })}
+                className={`p-3.5 rounded-2xl border text-left text-xs transition-all ${
+                  tripParams.stepFreeFilter
+                    ? 'bg-emerald-950/30 border-emerald-500/50 text-emerald-200'
+                    : 'bg-slate-950 border-slate-800 text-slate-400'
+                }`}
+              >
+                <span className="font-bold block">
+                  Step-Free Wheelchair Filter: {tripParams.stepFreeFilter ? 'ON' : 'OFF'}
+                </span>
+                <span className="text-[11px] opacity-80">
+                  Filters out non-accessible sites during schedule audit.
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => updateTripParams({ curfewEnabled: !tripParams.curfewEnabled })}
+                className={`p-3.5 rounded-2xl border text-left text-xs transition-all ${
+                  tripParams.curfewEnabled
+                    ? 'bg-amber-950/30 border-amber-500/50 text-amber-200'
+                    : 'bg-slate-950 border-slate-800 text-slate-400'
+                }`}
+              >
+                <span className="font-bold block">
+                  Evening Curfew ({tripParams.curfewTime}): {tripParams.curfewEnabled ? 'ON' : 'OFF'}
+                </span>
+                <span className="text-[11px] opacity-80">
+                  Ensures every scheduled stop finishes before curfew.
+                </span>
+              </button>
             </div>
 
             {/* Traveler Cards */}
@@ -335,57 +623,65 @@ export const IntakeScreen: React.FC = () => {
                 Travelers in this trip ({travelers.length}):
               </span>
 
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
-                {travelers.map((traveler) => (
-                  <div
-                    key={traveler.id}
-                    className="p-4 rounded-2xl bg-slate-950/80 border border-slate-800 space-y-2.5"
-                  >
-                    <div className="flex items-start gap-3">
-                      <img
-                        src={traveler.avatar}
-                        alt={traveler.name}
-                        className="w-11 h-11 rounded-xl object-cover border border-slate-800"
-                      />
-                      <div>
-                        <h4 className="font-bold text-sm text-slate-100">{traveler.name}</h4>
-                        <p className="text-xs text-slate-400">
-                          {traveler.age} yrs • {traveler.role}
-                        </p>
-                      </div>
-                    </div>
-
-                    <div className="flex flex-wrap gap-1.5 pt-1">
-                      {traveler.tags.map((tag, idx) => (
+              {travelers.length === 0 ? (
+                <div className="p-4 rounded-2xl bg-slate-950/60 border border-slate-800 text-xs text-slate-400 text-center">
+                  No travelers added yet. Enter each traveler&apos;s details above.
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+                  {travelers.map((traveler) => (
+                    <div
+                      key={traveler.id}
+                      className="p-4 rounded-2xl bg-slate-950/80 border border-slate-800 space-y-2.5"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-start gap-3">
+                          <div className="w-10 h-10 rounded-xl bg-rose-500/20 border border-rose-500/30 flex items-center justify-center text-rose-300 font-bold text-sm flex-shrink-0">
+                            {traveler.name.charAt(0).toUpperCase()}
+                          </div>
+                          <div>
+                            <h4 className="font-bold text-sm text-slate-100">{traveler.name}</h4>
+                            <p className="text-xs text-slate-400">
+                              {traveler.age} yrs • {traveler.gender} • {traveler.role}
+                            </p>
+                          </div>
+                        </div>
                         <button
-                          key={idx}
-                          onClick={() => toggleTravelerTag(traveler.id, tag)}
-                          className="text-[10px] px-2 py-0.5 rounded-md bg-slate-900 border border-peach-800/60 text-peach-300 hover:bg-peach-950"
+                          type="button"
+                          onClick={() => removeTraveler(traveler.id)}
+                          className="text-slate-500 hover:text-red-400 p-1"
+                          title="Remove traveler"
                         >
-                          {tag}
+                          <Trash2 className="w-3.5 h-3.5" />
                         </button>
-                      ))}
-                    </div>
+                      </div>
 
-                    {traveler.medicalNote && (
-                      <p className="text-[11px] text-amber-300 bg-amber-950/30 p-2 rounded-lg border border-amber-900/40">
-                        {traveler.medicalNote}
-                      </p>
-                    )}
-                  </div>
-                ))}
-              </div>
+                      <div className="flex flex-wrap gap-2 text-[10px] text-slate-400 font-mono">
+                        <span>Blood: {traveler.bloodGroup}</span>
+                        <span>•</span>
+                        <span>SOS: {traveler.emergencyContact}</span>
+                      </div>
+
+                      {traveler.medicalNote && (
+                        <p className="text-[11px] text-amber-300 bg-amber-950/30 p-2 rounded-lg border border-amber-900/40">
+                          {traveler.medicalNote}
+                        </p>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
 
-            {/* Family Safety Alert Box */}
+            {/* Safety Alert Box */}
             <div className="p-4 rounded-2xl bg-emerald-950/30 border border-emerald-500/40 flex items-start gap-3 text-xs">
               <ShieldAlert className="w-5 h-5 text-emerald-400 mt-0.5 flex-shrink-0" />
               <div className="space-y-1">
                 <span className="font-bold text-emerald-300 block">
-                  Senior & Family Friendly Filter Active
+                  Constraint Audit Ready
                 </span>
                 <p className="text-slate-300 leading-relaxed text-[11px]">
-                  All steep stairs at Amer Fort and hill parapets have been replaced with vehicle ramps. Evening curfew is set to 8:00 PM for a relaxed, safe trip.
+                  Our backend checks opening hours, weekday closures, dietary lunch windows, step-free accessibility, and your {tripParams.curfewTime} curfew automatically.
                 </p>
               </div>
             </div>
@@ -412,7 +708,7 @@ export const IntakeScreen: React.FC = () => {
         </div>
       )}
 
-      {/* STEP 3: SURED MUST-VISIT PLACES & TRIP STYLE */}
+      {/* STEP 3: MUST-VISIT PLACES & TRIP STYLE */}
       {activeStep === 3 && (
         <div className="space-y-6">
           <div className="glass-panel p-6 sm:p-8 rounded-3xl border-slate-800 space-y-6">
@@ -425,43 +721,47 @@ export const IntakeScreen: React.FC = () => {
                   Places you are sure to visit
                 </h2>
                 <p className="text-xs text-slate-400">
-                  Enter your must-visit spots — these are guaranteed to be in your final schedule!
+                  Add any must-visit landmark names — they are prioritized during clustering and protected from budget swaps.
                 </p>
               </div>
             </div>
 
-            {/* Sured Places Input Section */}
+            {/* Must-Visit Places Input Section */}
             <div className="space-y-3">
               <label className="text-xs font-semibold text-slate-300 block">
-                Your Guaranteed Must-Visit Spots:
+                Your Must-Visit Spots:
               </label>
 
-              {/* Tag List of Sured Places */}
               <div className="flex flex-wrap gap-2">
-                {tripParams.mustVisitPlaces.map((place, idx) => (
-                  <div
-                    key={idx}
-                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-amber-500/20 border border-amber-500/50 text-amber-200 text-xs font-semibold"
-                  >
-                    <Star className="w-3.5 h-3.5 text-amber-400 fill-amber-400" />
-                    <span>{place}</span>
-                    <button
-                      onClick={() => removeMustVisitPlace(place)}
-                      className="text-amber-400/70 hover:text-red-400 ml-1 text-sm font-bold"
+                {tripParams.mustVisitPlaces.length === 0 ? (
+                  <span className="text-xs text-slate-500">
+                    None added yet — planner will select top-ranked stops automatically.
+                  </span>
+                ) : (
+                  tripParams.mustVisitPlaces.map((place, idx) => (
+                    <div
+                      key={idx}
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-amber-500/20 border border-amber-500/50 text-amber-200 text-xs font-semibold"
                     >
-                      ×
-                    </button>
-                  </div>
-                ))}
+                      <Star className="w-3.5 h-3.5 text-amber-400 fill-amber-400" />
+                      <span>{place}</span>
+                      <button
+                        onClick={() => removeMustVisitPlace(place)}
+                        className="text-amber-400/70 hover:text-red-400 ml-1 text-sm font-bold"
+                      >
+                        ×
+                      </button>
+                    </div>
+                  ))
+                )}
               </div>
 
-              {/* Add Custom Place Form */}
               <form onSubmit={handleAddCustomPlace} className="flex gap-2 pt-2">
                 <input
                   type="text"
                   value={newPlaceInput}
                   onChange={(e) => setNewPlaceInput(e.target.value)}
-                  placeholder="Type a must-visit spot (e.g. Chokhi Dhani, Jal Mahal)..."
+                  placeholder="Type a must-visit landmark (optional)..."
                   className="flex-1 bg-slate-950 border border-slate-800 focus:border-amber-500 rounded-xl px-3.5 py-2.5 text-xs text-slate-100 placeholder-slate-600 focus:outline-none"
                 />
                 <button
@@ -497,7 +797,7 @@ export const IntakeScreen: React.FC = () => {
                     {tripParams.modality === 'casual' && <Check className="w-4 h-4 text-rose-400" />}
                   </div>
                   <p className="text-[11px] text-slate-400 mt-1">
-                    Whole day open to sightsee, try local food, and rest without rush.
+                    Starts sightseeing at 09:30 AM with lunch breaks built in.
                   </p>
                 </button>
 
@@ -520,7 +820,7 @@ export const IntakeScreen: React.FC = () => {
                     )}
                   </div>
                   <p className="text-[11px] text-slate-400 mt-1">
-                    Locks 10:00 AM – 3:30 PM for quiet remote work with hotel Wi-Fi.
+                    Reserves 10:00 AM – 3:30 PM for work and starts outings afterward.
                   </p>
                 </button>
               </div>
@@ -539,13 +839,13 @@ export const IntakeScreen: React.FC = () => {
 
             <button
               onClick={handleGenerate}
-              disabled={isGenerating}
-              className="px-8 py-3.5 rounded-full ios-btn-primary text-white font-bold text-xs sm:text-sm flex items-center gap-2.5"
+              disabled={isGeneratingPlan}
+              className="px-8 py-3.5 rounded-full ios-btn-primary text-white font-bold text-xs sm:text-sm flex items-center gap-2.5 disabled:opacity-60"
             >
-              {isGenerating ? (
+              {isGeneratingPlan ? (
                 <>
                   <span className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin"></span>
-                  <span>Building Your Schedule...</span>
+                  <span>Running 4-Stage Backend Planner...</span>
                 </>
               ) : (
                 <>

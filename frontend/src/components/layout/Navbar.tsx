@@ -9,7 +9,6 @@ import {
   FileText,
   ShieldCheck,
   Bookmark,
-  ArrowRight,
 } from 'lucide-react';
 
 export const Navbar: React.FC = () => {
@@ -113,15 +112,6 @@ export const Navbar: React.FC = () => {
                 Sign in
               </button>
             )}
-
-            {/* Primary CTA: Start Planning */}
-            <button
-              onClick={() => setCurrentScreen('intake')}
-              className="px-4 py-2 rounded-full text-xs font-bold ios-btn-primary text-white flex items-center gap-1.5"
-            >
-              <span>Start Planning</span>
-              <ArrowRight className="w-3.5 h-3.5" />
-            </button>
           </div>
         </div>
 
