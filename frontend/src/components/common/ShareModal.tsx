@@ -12,10 +12,15 @@ import {
 } from 'lucide-react';
 
 export const ShareModal: React.FC = () => {
-  const { isShareModalOpen, setIsShareModalOpen, shareViaEmail, showToast } = useTrip();
+  const { isShareModalOpen, setIsShareModalOpen, shareViaEmail, tripParams, showToast } = useTrip();
   const [copied, setCopied] = useState(false);
   const [emailInput, setEmailInput] = useState('');
-  const shareUrl = 'https://tripgenie.ai/trip/jaipur-9481';
+  const slug =
+    tripParams.destination
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '') || 'trip';
+  const shareUrl = `https://tripgenie.ai/trip/${slug}`;
 
   if (!isShareModalOpen) return null;
 

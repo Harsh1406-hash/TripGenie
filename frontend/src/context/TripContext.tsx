@@ -5,11 +5,16 @@ import {
   Traveler,
   OcrChip,
   DayPlan,
+  VenueStop,
   ChatMessage,
   Proposal,
   UserSession,
   GroupMode,
   TripModality,
+  PlanReport,
+  CostBreakdown,
+  BudgetSwapLog,
+  DroppedStopLog,
 } from '../types/trip';
 import {
   initialTripParams,
@@ -21,17 +26,62 @@ import {
   initialUserSession,
 } from '../data/mockData';
 
+const API_BASE_URL = 'http://127.0.0.1:8000';
+
+interface BackendScheduledStop {
+  id: string;
+  name: string;
+  district: string;
+  category: 'attraction' | 'cultural' | 'food' | 'sunset' | 'hotel';
+  lat: number;
+  lng: number;
+  openingTime: string;
+  closingTime: string;
+  avgDurationMins: number;
+  entryFeePerPerson: number;
+  wheelchairAccessible: boolean;
+  description: string;
+  order: number;
+  distanceFromPrevKm: number;
+  transitMinsFromPrev: number;
+  isMustVisit: boolean;
+  arrivalTime: string;
+  departureTime: string;
+  estimatedCost: number;
+  statusNote?: string | null;
+}
+
+interface BackendAuditedDay {
+  dayNumber: number;
+  weekday: string;
+  stops: BackendScheduledStop[];
+  warnings?: string[];
+}
+
+interface BackendPlanResponse {
+  destination: string;
+  catalogSource: string;
+  constraints: {
+    budgetCap: number;
+  };
+  audited: {
+    days: BackendAuditedDay[];
+    droppedStops: DroppedStopLog[];
+    allOpenVerified: boolean;
+  };
+  budgeted: {
+    days: BackendAuditedDay[];
+    breakdown: CostBreakdown;
+    withinBudget: boolean;
+    remainingBudget: number;
+    swapsApplied: BudgetSwapLog[];
+  };
+}
+
 interface ToastState {
   id: number;
   message: string;
   type: 'success' | 'info' | 'warning';
-}
-
-interface MissedStopState {
-  show: boolean;
-  venueName: string;
-  status: 'pending' | 'rescheduled' | 'dropped';
-  resolutionMessage?: string;
 }
 
 interface TripContextType {
@@ -45,16 +95,22 @@ interface TripContextType {
   loginWithEmail: (email: string) => void;
   logout: () => void;
 
-  // Trip Parameters & Sured Places
+  // Trip Parameters & Must-Visit Places
   tripParams: TripParams;
   updateTripParams: (params: Partial<TripParams>) => void;
-  setGroupMode: (mode: GroupMode) => void;
   setModality: (modality: TripModality) => void;
   addMustVisitPlace: (place: string) => void;
   removeMustVisitPlace: (place: string) => void;
 
-  // Travelers
+  // Live Backend Planning
+  planReport: PlanReport | null;
+  isGeneratingPlan: boolean;
+  generateLivePlan: (overrideParams?: Partial<TripParams>) => Promise<void>;
+
+  // Travelers (manual entry)
   travelers: Traveler[];
+  addTraveler: (traveler: Omit<Traveler, 'id' | 'avatar'>) => void;
+  removeTraveler: (travelerId: string) => void;
   toggleTravelerTag: (travelerId: string, tag: string) => void;
 
   // OCR
@@ -69,8 +125,6 @@ interface TripContextType {
   selectedStopId: string | null;
   setSelectedStopId: (id: string | null) => void;
   toggleStopApproval: (dayNumber: number, stopId: string) => void;
-  isMapVisibleInStudio: boolean;
-  setIsMapVisibleInStudio: (visible: boolean | ((prev: boolean) => boolean)) => void;
 
   // Chat & Collab
   chatMessages: ChatMessage[];
@@ -78,21 +132,9 @@ interface TripContextType {
   proposal: Proposal;
   voteProposal: (vote: 'approve' | 'reject') => void;
 
-  // Live Navigation
-  activeLiveStopId: string;
-  isCurrentStopVisited: boolean;
-  markCurrentStopVisited: () => void;
-  missedStopState: MissedStopState;
-  rescheduleMissedStop: () => void;
-  dropMissedStop: () => void;
-
   // Modals & Drawers
   isSavedTripsOpen: boolean;
   setIsSavedTripsOpen: (open: boolean) => void;
-  isExternalMapOpen: boolean;
-  setIsExternalMapOpen: (open: boolean) => void;
-  isOfflineDownloadOpen: boolean;
-  setIsOfflineDownloadOpen: (open: boolean) => void;
   isShareModalOpen: boolean;
   setIsShareModalOpen: (open: boolean) => void;
   isAuthModalOpen: boolean;
@@ -116,24 +158,15 @@ export const TripProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const [ocrChips, setOcrChips] = useState<OcrChip[]>(initialOcrChips);
   const [currentDay, setCurrentDay] = useState<number>(1);
   const [dayPlans, setDayPlans] = useState<DayPlan[]>(initialDayPlans);
-  const [selectedStopId, setSelectedStopId] = useState<string | null>('stop-1-3');
-  const [isMapVisibleInStudio, setIsMapVisibleInStudio] = useState<boolean>(false);
+  const [selectedStopId, setSelectedStopId] = useState<string | null>(null);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>(initialChatMessages);
   const [proposal, setProposal] = useState<Proposal>(initialProposal);
 
-  // Live Nav State
-  const [activeLiveStopId] = useState<string>('stop-1-5'); // Hawa Mahal
-  const [isCurrentStopVisited, setIsCurrentStopVisited] = useState<boolean>(false);
-  const [missedStopState, setMissedStopState] = useState<MissedStopState>({
-    show: true,
-    venueName: 'Albert Hall Museum',
-    status: 'pending',
-  });
+  const [planReport, setPlanReport] = useState<PlanReport | null>(null);
+  const [isGeneratingPlan, setIsGeneratingPlan] = useState<boolean>(false);
 
   // Modals
   const [isSavedTripsOpen, setIsSavedTripsOpen] = useState<boolean>(false);
-  const [isExternalMapOpen, setIsExternalMapOpen] = useState<boolean>(false);
-  const [isOfflineDownloadOpen, setIsOfflineDownloadOpen] = useState<boolean>(false);
   const [isShareModalOpen, setIsShareModalOpen] = useState<boolean>(false);
   const [isAuthModalOpen, setIsAuthModalOpen] = useState<boolean>(false);
 
@@ -150,7 +183,6 @@ export const TripProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
   const updateTripParams = (params: Partial<TripParams>) => {
     setTripParams((prev) => ({ ...prev, ...params }));
-    showToast('Trip settings updated', 'info');
   };
 
   const addMustVisitPlace = (place: string) => {
@@ -170,6 +202,147 @@ export const TripProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     showToast(`Removed "${place}" from must-visit list`, 'info');
   };
 
+  const generateLivePlan = async (overrideParams?: Partial<TripParams>): Promise<void> => {
+    const activeParams: TripParams = { ...tripParams, ...overrideParams };
+    if (overrideParams) {
+      setTripParams(activeParams);
+    }
+
+    if (!activeParams.destination.trim()) {
+      showToast('Please enter a destination city first.', 'warning');
+      return;
+    }
+
+    const derivedGroupType: GroupMode =
+      travelers.length <= 1
+        ? 'Solo'
+        : travelers.length === 2
+        ? 'Couple'
+        : travelers.length <= 4
+        ? 'Family'
+        : 'Friends';
+
+    setIsGeneratingPlan(true);
+    try {
+      const response = await fetch(`${API_BASE_URL}/api/plan`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          destination: activeParams.destination.trim(),
+          dates: activeParams.dates.trim() || '2026-11-12',
+          durationDays: activeParams.durationDays,
+          budget: activeParams.budget,
+          groupType: derivedGroupType,
+          modality: activeParams.modality,
+          pace: activeParams.pace,
+          dietaryPreference: activeParams.dietaryPreference,
+          workStartTime: activeParams.workStartTime,
+          workEndTime: activeParams.workEndTime,
+          stepFreeFilter: activeParams.stepFreeFilter,
+          curfewEnabled: activeParams.curfewEnabled,
+          curfewTime: activeParams.curfewTime,
+          mustVisitPlaces: activeParams.mustVisitPlaces,
+        }),
+      });
+
+      if (!response.ok) {
+        let errMessage = `Planner request failed (${response.status})`;
+        try {
+          const errBody = await response.json();
+          if (typeof errBody?.detail === 'string') {
+            errMessage = errBody.detail;
+          } else if (Array.isArray(errBody?.detail) && errBody.detail[0]?.msg) {
+            errMessage = errBody.detail[0].msg;
+          }
+        } catch {
+          // ignore JSON parse failure on error body
+        }
+        showToast(errMessage, 'warning');
+        return;
+      }
+
+      const data: BackendPlanResponse = await response.json();
+
+      const mappedDays: DayPlan[] = data.budgeted.days.map((day) => {
+        const stops: VenueStop[] = day.stops.map((stop) => ({
+          id: stop.id,
+          order: stop.order,
+          time: `${stop.arrivalTime} – ${stop.departureTime}`,
+          title: stop.name,
+          type: stop.category,
+          duration: `${stop.avgDurationMins} mins`,
+          safetyScore: stop.wheelchairAccessible ? 9.5 : 8.7,
+          wheelchairAccessible: stop.wheelchairAccessible,
+          cost:
+            stop.estimatedCost === 0
+              ? 'Free'
+              : `₹${stop.estimatedCost.toLocaleString('en-IN')}`,
+          operatingHours: `${stop.openingTime} – ${stop.closingTime}`,
+          alert: stop.statusNote || undefined,
+          description: stop.description,
+          visited: false,
+          transitDetail:
+            stop.transitMinsFromPrev > 0
+              ? `${stop.transitMinsFromPrev} mins (${stop.distanceFromPrevKm} km)`
+              : undefined,
+          approved: true,
+          isMustVisit: stop.isMustVisit,
+          lat: stop.lat,
+          lng: stop.lng,
+          distanceFromPrevKm: stop.distanceFromPrevKm,
+          transitMinsFromPrev: stop.transitMinsFromPrev,
+          statusNote: stop.statusNote || undefined,
+        }));
+
+        const warnings = day.warnings ?? [];
+        return {
+          dayNumber: day.dayNumber,
+          date: day.weekday,
+          weekday: day.weekday,
+          title: `${data.destination} — Day ${day.dayNumber}`,
+          theme: `${day.weekday} • ${stops.length} Verified Stops`,
+          advisory: warnings[0],
+          warnings,
+          stops,
+        };
+      });
+
+      setDayPlans(mappedDays);
+      setCurrentDay(mappedDays[0]?.dayNumber ?? 1);
+      setSelectedStopId(mappedDays[0]?.stops[0]?.id ?? null);
+
+      setPlanReport({
+        destination: data.destination,
+        catalogSource: data.catalogSource,
+        budgetCap: data.constraints.budgetCap,
+        breakdown: data.budgeted.breakdown,
+        withinBudget: data.budgeted.withinBudget,
+        remainingBudget: data.budgeted.remainingBudget,
+        swapsApplied: data.budgeted.swapsApplied,
+        droppedStops: data.audited.droppedStops,
+      });
+
+      setCurrentScreen('studio');
+      const sourceLabel =
+        data.catalogSource === 'database'
+          ? 'Supabase DB'
+          : data.catalogSource === 'osm'
+          ? 'Live OSM'
+          : 'Curated Fallback';
+      showToast(
+        `Built ${mappedDays.length}-day itinerary for ${data.destination} (${sourceLabel})`,
+        'success'
+      );
+    } catch {
+      showToast(
+        'Unable to reach TripGenie backend at http://127.0.0.1:8000. Start FastAPI and retry.',
+        'warning'
+      );
+    } finally {
+      setIsGeneratingPlan(false);
+    }
+  };
+
   const toggleStopApproval = (dayNumber: number, stopId: string) => {
     setDayPlans((prev) =>
       prev.map((day) => {
@@ -180,7 +353,9 @@ export const TripProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
               if (stop.id === stopId) {
                 const newStatus = stop.approved !== false ? false : true;
                 showToast(
-                  newStatus ? `Approved: "${stop.title}" is in your route` : `Removed: "${stop.title}" removed from schedule`,
+                  newStatus
+                    ? `Approved: "${stop.title}" is in your route`
+                    : `Removed: "${stop.title}" removed from schedule`,
                   newStatus ? 'success' : 'info'
                 );
                 return { ...stop, approved: newStatus };
@@ -194,36 +369,19 @@ export const TripProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     );
   };
 
-  const setGroupMode = (groupType: GroupMode) => {
-    setTripParams((prev) => ({ ...prev, groupType }));
+  const addTraveler = (input: Omit<Traveler, 'id' | 'avatar'>) => {
+    const newTraveler: Traveler = {
+      ...input,
+      id: `t-${Date.now()}`,
+      avatar: '',
+    };
+    setTravelers((prev) => [...prev, newTraveler]);
+    showToast(`Added traveler "${input.name}"`, 'success');
+  };
 
-    if (groupType === 'Solo') {
-      setTravelers([initialTravelers[0]]);
-      showToast('Set to Solo traveler mode', 'info');
-    } else if (groupType === 'Couple') {
-      setTravelers([initialTravelers[0], initialTravelers[1]]);
-      showToast('Set to Couple trip mode (2 Travelers)', 'info');
-    } else if (groupType === 'Family') {
-      setTravelers(initialTravelers);
-      showToast('Set to Family trip mode (Wheelchair & Safe routes on)', 'info');
-    } else {
-      setTravelers([
-        initialTravelers[0],
-        initialTravelers[1],
-        {
-          id: 't-4',
-          name: 'Kabir Mehta',
-          age: 25,
-          gender: 'Male',
-          role: 'Friend / Explorer',
-          tags: ['Adventure', 'Night Owl'],
-          emergencyContact: '+91 99000 11223',
-          bloodGroup: 'AB+',
-          avatar: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?auto=format&fit=crop&w=120&h=120&q=80',
-        },
-      ]);
-      showToast('Set to Friends trip mode', 'info');
-    }
+  const removeTraveler = (travelerId: string) => {
+    setTravelers((prev) => prev.filter((t) => t.id !== travelerId));
+    showToast('Traveler removed', 'info');
   };
 
   const setModality = (modality: TripModality) => {
@@ -251,18 +409,19 @@ export const TripProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   };
 
   const simulateAddOcrChip = () => {
+    const cityLabel = tripParams.destination.trim() || 'Destination';
     const newChip: OcrChip = {
       id: `ocr-${Date.now()}`,
       category: 'ticket',
       icon: '🎫',
-      title: 'City Palace Fast-Track Pass',
-      subtitle: 'VIP entry voucher with wheelchair ramp access',
-      rawText: 'Booking #CP-9942 • 3 Guests • Ground Floor Entry',
-      timestamp: 'Nov 12, 12:15 PM',
+      title: `${cityLabel} Arrival & Hotel Pass`,
+      subtitle: 'Step-free ground floor check-in verified',
+      rawText: `Booking #TG-${Date.now().toString().slice(-4)} • Verified`,
+      timestamp: tripParams.dates || 'Trip Start',
       verified: true,
     };
     setOcrChips((prev) => [...prev, newChip]);
-    showToast('Scanned Ticket: City Palace Pass added to your schedule!', 'success');
+    showToast('Scanned booking voucher added!', 'success');
   };
 
   const removeOcrChip = (id: string) => {
@@ -288,11 +447,11 @@ export const TripProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         sender: 'TripGenie AI',
         avatar: '🤖',
         time: 'Just now',
-        text: `Got it! Checked timing and route for "${text}". Updated without any delays.`,
+        text: `Noted! Checked timing and budget constraints for "${text}".`,
       };
       setChatMessages((prev) => [...prev, aiReply]);
       showToast('TripGenie AI replied to group chat', 'info');
-    }, 1200);
+    }, 900);
   };
 
   const voteProposal = (vote: 'approve' | 'reject') => {
@@ -308,50 +467,15 @@ export const TripProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         status: isNowPassed ? 'approved' : 'active',
       };
     });
-    showToast(`You voted ${vote === 'approve' ? 'Approve 👍' : 'Reject ✕'}!`, 'success');
-  };
-
-  const markCurrentStopVisited = () => {
-    setIsCurrentStopVisited(true);
-    setDayPlans((prev) =>
-      prev.map((day) => {
-        if (day.dayNumber === 1) {
-          return {
-            ...day,
-            stops: day.stops.map((s) => (s.id === 'stop-1-5' ? { ...s, visited: true } : s)),
-          };
-        }
-        return day;
-      })
-    );
-    showToast('Checked in at Hawa Mahal! Next stop: Sunset at Nahargarh Fort.', 'success');
-  };
-
-  const rescheduleMissedStop = () => {
-    setMissedStopState({
-      show: true,
-      venueName: 'Albert Hall Museum',
-      status: 'rescheduled',
-      resolutionMessage: '✅ Moved to tomorrow morning at 09:30 AM without any backtracking.',
-    });
-    showToast('Rescheduled to tomorrow morning!', 'success');
-  };
-
-  const dropMissedStop = () => {
-    setMissedStopState({
-      show: true,
-      venueName: 'Albert Hall Museum',
-      status: 'dropped',
-      resolutionMessage: 'Spot removed. You now have extra time to relax before dinner.',
-    });
-    showToast('Removed from today’s route.', 'info');
+    showToast(`You voted ${vote === 'approve' ? 'Approve' : 'Reject'}!`, 'success');
   };
 
   const loginWithGoogle = () => {
     setUserSession({
       name: 'Rohan Sharma',
       email: 'rohan.sharma@example.com',
-      avatar: 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=120&h=120&q=80',
+      avatar:
+        'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=120&h=120&q=80',
       isAuthenticated: true,
       provider: 'Google',
     });
@@ -362,7 +486,8 @@ export const TripProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     setUserSession({
       name: email.split('@')[0] || 'Traveler',
       email: email || 'traveler@gmail.com',
-      avatar: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=120&h=120&q=80',
+      avatar:
+        'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=120&h=120&q=80',
       isAuthenticated: true,
       provider: 'Email',
     });
@@ -394,11 +519,15 @@ export const TripProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         logout,
         tripParams,
         updateTripParams,
-        setGroupMode,
         setModality,
         addMustVisitPlace,
         removeMustVisitPlace,
+        planReport,
+        isGeneratingPlan,
+        generateLivePlan,
         travelers,
+        addTraveler,
+        removeTraveler,
         toggleTravelerTag,
         ocrChips,
         simulateAddOcrChip,
@@ -409,24 +538,12 @@ export const TripProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         selectedStopId,
         setSelectedStopId,
         toggleStopApproval,
-        isMapVisibleInStudio,
-        setIsMapVisibleInStudio,
         chatMessages,
         addChatMessage,
         proposal,
         voteProposal,
-        activeLiveStopId,
-        isCurrentStopVisited,
-        markCurrentStopVisited,
-        missedStopState,
-        rescheduleMissedStop,
-        dropMissedStop,
         isSavedTripsOpen,
         setIsSavedTripsOpen,
-        isExternalMapOpen,
-        setIsExternalMapOpen,
-        isOfflineDownloadOpen,
-        setIsOfflineDownloadOpen,
         isShareModalOpen,
         setIsShareModalOpen,
         isAuthModalOpen,

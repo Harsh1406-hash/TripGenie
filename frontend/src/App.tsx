@@ -9,8 +9,6 @@ import { StudioScreen } from './components/screens/StudioScreen';
 import { LiveNavScreen } from './components/screens/LiveNavScreen';
 import { MasterDossierScreen } from './components/screens/MasterDossierScreen';
 import { SavedTripsModal } from './components/common/SavedTripsModal';
-import { ExternalMapModal } from './components/common/ExternalMapModal';
-import { OfflinePackageModal } from './components/common/OfflinePackageModal';
 import { AuthModal } from './components/common/AuthModal';
 import { ShareModal } from './components/common/ShareModal';
 
@@ -45,8 +43,6 @@ export function App() {
 
         {/* Global Modals & Notifications */}
         <SavedTripsModal />
-        <ExternalMapModal />
-        <OfflinePackageModal />
         <AuthModal />
         <ShareModal />
         <Toast />

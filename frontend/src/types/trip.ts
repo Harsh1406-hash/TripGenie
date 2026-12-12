@@ -2,6 +2,8 @@ export type ScreenType = 'landing' | 'intake' | 'studio' | 'live' | 'dossier';
 
 export type GroupMode = 'Solo' | 'Couple' | 'Family' | 'Friends';
 export type TripModality = 'casual' | 'workation';
+export type PaceLevel = 'relaxed' | 'balanced' | 'packed';
+export type DietaryPreference = 'any' | 'veg' | 'vegan' | 'halal' | 'jain';
 
 export interface Traveler {
   id: string;
@@ -39,21 +41,62 @@ export interface VenueStop {
   cost: number | string;
   operatingHours?: string;
   alert?: string;
-  mapCoords: { x: number; y: number };
   description: string;
   visited?: boolean;
   transitDetail?: string;
   approved?: boolean;
   isMustVisit?: boolean;
+  lat?: number;
+  lng?: number;
+  distanceFromPrevKm?: number;
+  transitMinsFromPrev?: number;
+  statusNote?: string;
 }
 
 export interface DayPlan {
   dayNumber: number;
   date: string;
+  weekday?: string;
   title: string;
   theme: string;
   advisory?: string;
+  warnings?: string[];
   stops: VenueStop[];
+}
+
+export interface CostBreakdown {
+  entryFees: number;
+  transitCost: number;
+  mealsCost: number;
+  lodgingEstimate: number;
+  totalCost: number;
+}
+
+export interface BudgetSwapLog {
+  dayNumber: number;
+  removedVenue: string;
+  removedCost: number;
+  addedVenue: string;
+  addedCost: number;
+  savings: number;
+}
+
+export interface DroppedStopLog {
+  venueId: string;
+  venueName: string;
+  reason: string;
+  dayNumber: number;
+}
+
+export interface PlanReport {
+  destination: string;
+  catalogSource: string;
+  budgetCap: number;
+  breakdown: CostBreakdown;
+  withinBudget: boolean;
+  remainingBudget: number;
+  swapsApplied: BudgetSwapLog[];
+  droppedStops: DroppedStopLog[];
 }
 
 export interface ChatMessage {
@@ -90,6 +133,8 @@ export interface TripParams {
   budget: number;
   groupType: GroupMode;
   modality: TripModality;
+  pace: PaceLevel;
+  dietaryPreference: DietaryPreference;
   workStartTime: string;
   workEndTime: string;
   stepFreeFilter: boolean;
